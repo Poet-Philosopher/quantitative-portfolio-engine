@@ -77,14 +77,20 @@ try:
     
     # Calculate Risk Metrics
     xirr_val = calculate_xirr(cashflows)
-    daily_returns = value_df['Total_Portfolio_Value'].pct_change().dropna()
+    # Time-weighted daily returns: strip each day's SIP deposit out of the value change, so
+    # contributions are not counted as gains (they inflated volatility and the Sharpe ratio).
+    total_value = value_df['Total_Portfolio_Value']
+    flows = invested_df['Total_Amount_Invested'].diff().fillna(0.0)
+    prev_value = total_value.shift(1)
+    daily_returns = ((total_value - flows) / prev_value - 1).where(prev_value > 0).dropna()
     annual_volatility = daily_returns.std() * np.sqrt(252)
     risk_free_rate = 0.07
-    annualized_return = daily_returns.mean() * 252
+    annualized_return = (1 + daily_returns).prod() ** (252 / len(daily_returns)) - 1
     sharpe_ratio = (annualized_return - risk_free_rate) / annual_volatility
-    
-    rolling_max = value_df['Total_Portfolio_Value'].cummax()
-    drawdown = (value_df['Total_Portfolio_Value'] - rolling_max) / rolling_max
+
+    # Drawdown on the time-weighted index, so deposits cannot hide a fall.
+    twr_index = (1 + daily_returns).cumprod()
+    drawdown = (twr_index - twr_index.cummax()) / twr_index.cummax()
     max_dd = drawdown.min()
 
     # --- TOP ROW: CORE METRICS ---
