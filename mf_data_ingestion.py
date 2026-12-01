@@ -51,6 +51,8 @@ def setup_scheme_codes(mf: Mftool, fund_names: list[str]) -> dict:
         result = find_best_scheme_code(mf, fund_name)
         if result:
             resolved[fund_name] = {"code": result[0], "matched_name": result[1]}
+        else:
+            print(f"WARNING: no direct-growth scheme found for '{fund_name}'; it will be missing from the CSV.", file=sys.stderr)
     return resolved
 
 def fetch_historical_nav(mf: Mftool, scheme_code: str, start_date: datetime, end_date: datetime) -> pd.Series:

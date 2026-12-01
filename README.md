@@ -1,22 +1,32 @@
-# Quantitative Portfolio Management System
+# SIP portfolio dashboard
 
-An automated, full-stack financial analytics engine built in Python to track, simulate, and analyze a Systematic Investment Plan (SIP) across a diversified mutual fund portfolio. 
+Tracks a monthly SIP across five mutual funds: current value, XIRR, risk metrics and a per-fund breakdown, with a daily email briefing.
 
-This project bridges software engineering with institutional quantitative finance, autonomously ingesting daily market data and calculating risk-adjusted performance metrics.
+## Layout
+| File | Role |
+|---|---|
+| `mf_data_ingestion.py` | Downloads NAV history from AMFI through `mftool` and updates `mutual_fund_nav_history.csv` incrementally |
+| `portfolio.py` | The maths: vectorised SIP simulation, XIRR (bracketed root finder), time-weighted volatility, Sharpe and drawdown |
+| `app.py`, `style.css`, `.streamlit/config.toml` | Streamlit dashboard and its theme |
+| `daily_report.py` | Emails momentum signals and large-cap headlines |
+| `tests/` | `pytest` checks, including a regression on the real data |
 
-## ⚙️ Technical Architecture
-* **Data Ingestion Layer:** Utilizes the `mftool` API to dynamically resolve scheme codes and scrape historical Net Asset Value (NAV) time-series data from the Association of Mutual Funds in India (AMFI).
-* **Financial Mathematics Engine:** Implements the Newton-Raphson numerical method via `scipy.optimize` to calculate precise Extended Internal Rate of Return (XIRR) for irregular cash flows.
-* **Risk Analytics:** Computes institutional-grade Modern Portfolio Theory (MPT) metrics utilizing `pandas` and `numpy` vectorized operations, including Annualized Volatility, Maximum Drawdown, and Sharpe Ratios.
-* **Presentation Layer:** A responsive, interactive web dashboard built with `Streamlit` and `Plotly` to visualize portfolio weight drift, capital deployment versus asset appreciation, and real-time risk evaluation.
+## Method
+- The simulation buys the same rupee amount in every fund on the first trading day of each month, at that day's NAV. Amount and risk-free rate are adjustable under **Assumptions**.
+- XIRR solves for the rate that zeroes the net present value of dated cash flows, using Excel's 365-day year.
+- Volatility, Sharpe and drawdown use time-weighted returns, so monthly deposits are never counted as gains. Volatility is annualised with 252 trading days.
 
-## 📊 Core Financial Models Implemented
-1. **XIRR (Extended Internal Rate of Return):** Solves the root-finding problem for $\sum_{t=0}^{N} \frac{C_t}{(1 + r)^{\frac{d_t - d_0}{365}}} = 0$
-2. **Sharpe Ratio:** Evaluates risk-adjusted excess returns over a baseline 7% risk-free rate.
-3. **Rupee Cost Averaging Simulation:** Algorithmically models monthly fractional unit accumulation based on historical daily closing NAVs.
+## Run
+```
+pip install -r requirements.txt
+python mf_data_ingestion.py      # fetch the latest NAVs
+streamlit run app.py
+pytest
+```
 
-## 🚀 How to Run Locally
-1. Clone the repository.
-2. Install dependencies: `pip install -r requirements.txt`
-3. Fetch the latest market data: `python mf_data_ingestion.py`
-4. Launch the dashboard: `streamlit run app.py`
+## Daily email
+Credentials are read from the environment, never from the code. Copy `.env.example` to `.env` and fill it in (use a Google App Password).
+```
+python daily_report.py --preview   # writes report_preview.html, sends nothing
+python daily_report.py             # refreshes data and sends
+```
