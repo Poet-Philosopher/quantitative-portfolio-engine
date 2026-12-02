@@ -3,13 +3,12 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 from portfolio import (
-    build_scenarios, correlation_matrix, days_stale, diversification_ratio, fund_stats,
+    build_scenarios, correlation_matrix, days_stale, diversification_ratio, flat_tails, fund_stats,
     holdings_table, risk_contribution, risk_metrics, role_of, simulate_sip, validate_navs,
     weight_drift,
 )
@@ -137,6 +136,12 @@ if stale > 7:
         f'<div class="notice">NAV data ends on {as_of:%d %b %Y}, {stale} days ago. '
         "Open the Method tab and choose Refresh, or run <code>python mf_data_ingestion.py</code>.</div>"
     )
+
+flat = flat_tails(navs)
+if flat:
+    listing = ", ".join(f"{escape(f)} (since {d:%d %b %Y})" for f, d in flat.items())
+    st.html(f'<div class="notice">These funds show the same NAV for two weeks or more, which usually means '
+            f"missing data: {listing}. Run <code>python mf_data_ingestion.py</code> to repair them.</div>")
 
 # ---------- computation ----------
 rf = rf_pct / 100

@@ -250,3 +250,27 @@ def weight_drift(sim: SipResult) -> pd.DataFrame:
     """Each fund's share of portfolio value over time, in percent."""
     funds = [c for c in sim.value.columns if c != "Total"]
     return sim.value[funds].div(sim.value["Total"], axis=0) * 100
+
+
+def trailing_flat_start(series: pd.Series, min_days: int = 10) -> pd.Timestamp | None:
+    """Date the final unchanged stretch begins, if it is at least `min_days` rows long.
+
+    A live fund's NAV changes almost every trading day, so a long unchanged tail means the
+    value was carried forward over missing data rather than published.
+    """
+    s = series.dropna()
+    if len(s) < min_days:
+        return None
+    unchanged = (s == s.iloc[-1]).to_numpy()[::-1]
+    run = int(np.argmin(unchanged)) if not unchanged.all() else len(unchanged)
+    return s.index[len(s) - run] if run >= min_days else None
+
+
+def flat_tails(navs: pd.DataFrame, min_days: int = 10) -> dict[str, pd.Timestamp]:
+    """Funds whose NAV has not moved for `min_days` rows or more, with the date it stopped."""
+    out = {}
+    for fund in navs.columns:
+        start = trailing_flat_start(navs[fund], min_days)
+        if start is not None:
+            out[fund] = start
+    return out

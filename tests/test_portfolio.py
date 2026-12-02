@@ -129,3 +129,141 @@ def test_validate_navs_drops_bad_rows_and_days_stale():
     clean = validate_navs(raw)
     assert clean.index.is_unique and (clean > 0).all().all()
     assert days_stale(clean, datetime(2024, 1, 10)) == 6
+
+
+# ---- ingestion: scheme matching ----
+def test_scheme_match_picks_direct_growth_from_the_full_list():
+    import mf_data_ingestion as ing
+
+    class FakeMf:
+        def get_scheme_codes(self):
+            names = {str(i): f"Axis Gold Fund - Regular Plan - Growth {i}" for i in range(30)}
+            names["500"] = "Axis Gold Fund - Direct Plan - IDCW Option"
+            names["999"] = "Axis Gold Fund - Direct Plan - Growth Option"
+            names["777"] = "Axis Silver Fund - Direct Plan - Growth Option"
+            return names
+
+    code, name = ing.find_best_scheme_code(FakeMf(), "Axis Gold")
+    assert code == "999" and "Direct" in name and "Gold" in name
+
+
+def test_scheme_match_returns_none_when_nothing_fits():
+    import mf_data_ingestion as ing
+
+    class FakeMf:
+        def get_scheme_codes(self):
+            return {"1": "Other Fund - Regular Plan - Growth"}
+
+    assert ing.find_best_scheme_code(FakeMf(), "Axis Gold") is None
+
+
+def test_scheme_match_looks_up_full_names_when_the_list_drops_plan_labels():
+    import mf_data_ingestion as ing
+
+    class FakeMf:
+        looked_up = []
+
+        def get_scheme_codes(self):  # AMFI now repeats the bare fund name for every variant
+            return {"1": "Axis Gold Fund", "2": "Axis Gold Fund", "3": "Axis Gold Fund", "4": "Axis Gold Fund",
+                    "5": "Axis Gold ETF"}
+
+        def get_scheme_details(self, code):
+            FakeMf.looked_up.append(code)
+            full = {"1": "Axis Gold Fund - Regular Plan - Growth Option",
+                    "2": "Axis Gold Fund - Regular Plan - IDCW Option",
+                    "3": "Axis Gold Fund - Direct Plan - IDCW Option",
+                    "4": "Axis Gold Fund - Direct Plan - Growth Option",
+                    "5": "Axis Gold ETF"}
+            return {"scheme_name": full[code]}
+
+    code, name = ing.find_best_scheme_code(FakeMf(), "Axis Gold")
+    assert code == "4" and "Direct" in name and "Growth" in name
+
+
+def test_alias_finds_a_renamed_fund_and_keeps_the_original_label(tmp_path, monkeypatch):
+    import mf_data_ingestion as ing
+
+    monkeypatch.setattr(ing, "SCHEME_CACHE_PATH", str(tmp_path / "scheme_codes.json"))
+
+    class FakeMf:
+        def get_scheme_codes(self):
+            return {"7": "Axis Short Term Fund - Direct Plan - Growth Option",
+                    "8": "Axis Short Term Fund - Regular Plan - Growth Option"}
+
+        def get_scheme_details(self, code):
+            return None
+
+    resolved = ing.setup_scheme_codes(FakeMf(), ["Axis Short Duration"])
+    assert resolved["Axis Short Duration"]["code"] == "7"
+
+
+def test_nav_matches_and_lagging_funds():
+    import mf_data_ingestion as ing
+
+    assert ing.nav_matches(36.139, 36.1391) and not ing.nav_matches(36.139, 44.5)
+    idx = pd.date_range("2026-07-01", periods=60)
+    df = pd.DataFrame({"A": 1.0, "B": 1.0}, index=idx)
+    df.loc[idx[30:], "B"] = np.nan
+    assert list(ing.find_lagging_funds(df)) == ["B"]
+
+
+def test_trailing_flat_start_finds_carried_forward_tail():
+    from portfolio import flat_tails, trailing_flat_start
+
+    idx = pd.bdate_range("2026-01-01", periods=40)
+    s = pd.Series(np.linspace(30, 36, 40), index=idx)
+    s.iloc[25:] = s.iloc[25]  # carried forward from row 25
+    assert trailing_flat_start(s) == idx[25]
+    assert trailing_flat_start(pd.Series(np.linspace(30, 36, 40), index=idx)) is None
+    assert list(flat_tails(pd.DataFrame({"A": s, "B": np.linspace(1, 2, 40)}, index=idx))) == ["A"]
+
+
+def test_merge_nav_prefers_new_values_and_keeps_column_order():
+    import mf_data_ingestion as ing
+
+    idx = pd.bdate_range("2026-07-27", periods=4)
+    old = pd.DataFrame({"Z": [1.0, 2.0, 2.0, 2.0], "A": [5.0, 6.0, 7.0, 8.0]}, index=idx)
+    new = pd.DataFrame({"Z": [2.0, 3.0, 4.0]}, index=idx[1:])  # repaired stretch for Z only
+    out = ing.merge_nav(old, new)
+    assert list(out.columns) == ["Z", "A"]
+    assert out["Z"].tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert out["A"].tolist() == [5.0, 6.0, 7.0, 8.0]  # A untouched
+
+
+def test_build_nav_dataframe_repairs_a_flat_lined_fund_end_to_end(tmp_path, monkeypatch):
+    import mf_data_ingestion as ing
+
+    idx = pd.bdate_range("2026-06-01", periods=60)
+    saved = pd.DataFrame({"Gold": np.linspace(40, 45, 60), "Short": np.linspace(35, 36, 60)}, index=idx)
+    saved.loc[idx[40]:, "Short"] = saved["Short"].iloc[40]  # carried forward since row 40
+    csv = tmp_path / "navs.csv"
+    saved.to_csv(csv, index_label="date")
+    real_short = pd.Series(np.linspace(35, 37, 60), index=idx)
+
+    class FakeMf:
+        def get_scheme_codes(self):
+            return {"1": "Gold Fund - Direct Plan - Growth Option", "2": "Short Fund - Direct Plan - Growth Option"}
+
+        def get_scheme_historical_nav_for_dates(self, code, start, end):
+            s = saved["Gold"] if code == "1" else real_short
+            lo, hi = pd.to_datetime(start, format="%d-%m-%Y"), pd.to_datetime(end, format="%d-%m-%Y")
+            rows = [{"date": d.strftime("%d-%m-%Y"), "nav": str(v)} for d, v in s.items() if lo <= d <= hi]
+            return {"data": rows}
+
+    monkeypatch.setattr(ing, "Mftool", FakeMf)
+    monkeypatch.setattr(ing, "SCHEME_CACHE_PATH", str(tmp_path / "codes.json"))
+    monkeypatch.setattr(ing.time, "sleep", lambda s: None)
+    out = ing.build_nav_dataframe(["Gold", "Short"], str(csv))
+    assert list(out.columns) == ["Gold", "Short"]
+    assert out["Short"].iloc[-1] == pytest.approx(real_short.iloc[-1])  # repaired, no longer flat
+    assert out["Gold"].iloc[10] == pytest.approx(saved["Gold"].iloc[10])  # untouched
+
+
+def test_trailing_flat_start_finds_a_forward_filled_tail():
+    import mf_data_ingestion as ing
+
+    idx = pd.bdate_range("2026-07-01", periods=40)
+    s = pd.Series(np.linspace(30, 36, 40), index=idx)
+    s.iloc[20:] = s.iloc[19]  # carried forward after day 19
+    assert ing.trailing_flat_start(s) == idx[19]  # the run starts at the last real value
+    assert ing.trailing_flat_start(pd.Series(np.linspace(30, 36, 40), index=idx)) is None
