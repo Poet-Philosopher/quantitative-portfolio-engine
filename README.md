@@ -1,6 +1,12 @@
 # SIP portfolio dashboard
 
-Tracks a monthly SIP across five mutual funds: current value, XIRR, risk metrics and a per-fund breakdown, with a daily email briefing.
+A report on how a five-fund SIP selection performs, and why. Three tabs:
+
+- **Performance**: value against cash invested, XIRR, volatility, drawdown, Sharpe, holdings.
+- **Fund selection**: the mix against simpler alternatives (equity only, equity + gold, without small cap, and an index-fund benchmark when its data exists), the fall from peak, each fund's role and risk, share of money against share of risk, correlations and weight drift.
+- **Method**: data, assumptions, definitions, limits, and a Refresh button.
+
+The app shows a notice when the NAV file is more than 7 days old.
 
 ## Layout
 | File | Role |
@@ -19,7 +25,7 @@ Tracks a monthly SIP across five mutual funds: current value, XIRR, risk metrics
 ## Run
 ```
 pip install -r requirements.txt
-python mf_data_ingestion.py      # fetch the latest NAVs
+python mf_data_ingestion.py      # fetch the latest NAVs and the benchmark index fund (or press Refresh in the app)
 streamlit run app.py
 pytest
 ```

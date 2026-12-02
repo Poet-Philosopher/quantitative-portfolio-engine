@@ -69,3 +69,63 @@ def test_real_data_regression():
     assert m.volatility == pytest.approx(0.1016, abs=1e-4)
     assert m.max_drawdown == pytest.approx(-0.1071, abs=1e-4)
     assert m.xirr == pytest.approx(0.132, abs=1e-3)
+
+
+# ---- fund-selection analytics ----
+from portfolio import (  # noqa: E402
+    build_scenarios, correlation_matrix, days_stale, diversification_ratio,
+    fund_stats, risk_contribution, validate_navs, weight_drift,
+)
+
+
+def random_navs(seed=0, n=300):
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range("2024-01-01", periods=n)
+    rets = rng.normal(0.0004, [0.012, 0.006, 0.01], size=(n, 3))
+    return pd.DataFrame(100 * np.cumprod(1 + rets, axis=0), index=idx, columns=["Nippon India Large Cap", "Axis Gold", "Axis Short Duration"])
+
+
+def test_risk_contribution_sums_to_100():
+    navs = random_navs()
+    w = pd.Series([50.0, 30.0, 20.0], index=navs.columns)
+    rc = risk_contribution(navs, w)
+    assert rc["risk_share"].sum() == pytest.approx(100)
+    assert rc["weight"].sum() == pytest.approx(100)
+
+
+def test_diversification_ratio_is_one_for_a_single_fund_and_above_one_for_a_mix():
+    navs = random_navs()
+    assert diversification_ratio(navs, pd.Series([1.0], index=[navs.columns[0]])) == pytest.approx(1)
+    assert diversification_ratio(navs, pd.Series(1.0, index=navs.columns)) > 1
+
+
+def test_correlation_matrix_is_symmetric_with_unit_diagonal():
+    c = correlation_matrix(random_navs())
+    assert np.allclose(c, c.T) and np.allclose(np.diag(c), 1)
+
+
+def test_weight_drift_rows_sum_to_100():
+    d = weight_drift(simulate_sip(random_navs(), 100))
+    assert np.allclose(d.sum(axis=1), 100)
+
+
+def test_fund_stats_cagr_for_a_doubling_fund():
+    idx = pd.to_datetime(["2024-01-01", "2025-01-01"])
+    navs = pd.DataFrame({"X": [100.0, 200.0]}, index=idx)
+    assert fund_stats(navs, 0.0).loc["X", "cagr"] == pytest.approx(1.0, abs=0.01)
+
+
+def test_scenarios_start_with_the_selected_mix_and_include_benchmark():
+    navs = random_navs()
+    bench = navs.iloc[:, 0] * 1.01
+    sc = build_scenarios(navs, 100, 0.07, bench, "Index")
+    assert sc[0].name == "Selected mix" and sc[-1].name == "Index"
+    assert [s.name for s in sc].count("Equity only") == 1
+
+
+def test_validate_navs_drops_bad_rows_and_days_stale():
+    idx = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-03", "2024-01-04"])
+    raw = pd.DataFrame({"A": [10.0, 0.0, 11.0, 12.0]}, index=idx)
+    clean = validate_navs(raw)
+    assert clean.index.is_unique and (clean > 0).all().all()
+    assert days_stale(clean, datetime(2024, 1, 10)) == 6

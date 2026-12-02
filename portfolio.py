@@ -119,3 +119,134 @@ def holdings_table(sim: SipResult) -> pd.DataFrame:
         }
     )
     return table.sort_values("value", ascending=False)
+
+
+# ---------------------------------------------------------------------------
+# Fund-selection analytics
+# ---------------------------------------------------------------------------
+
+# What each fund is there to do. Unknown funds fall back to ("Other", "other").
+ROLES: dict[str, tuple[str, str]] = {
+    "Nippon India Large Cap": ("Core growth", "equity"),
+    "Bandhan Small Cap": ("High growth", "equity"),
+    "Axis Gold": ("Hedge", "gold"),
+    "Axis Short Duration": ("Stability", "debt"),
+    "WhiteOak Capital Arbitrage": ("Low-risk parking", "arbitrage"),
+}
+
+
+def role_of(fund: str) -> tuple[str, str]:
+    return ROLES.get(fund, ("Other", "other"))
+
+
+def validate_navs(navs: pd.DataFrame) -> pd.DataFrame:
+    """Sorted, de-duplicated, forward-filled, with non-positive NAVs treated as missing."""
+    out = navs.sort_index()
+    out = out[~out.index.duplicated(keep="last")]
+    out = out.where(out > 0).ffill().dropna()
+    return out
+
+
+def days_stale(navs: pd.DataFrame, today: datetime | None = None) -> int:
+    today = today or datetime.today()
+    return max((pd.Timestamp(today).normalize() - navs.index[-1]).days, 0)
+
+
+def fund_stats(navs: pd.DataFrame, risk_free_rate: float = 0.07) -> pd.DataFrame:
+    """Stand-alone risk and return of each fund, as if bought as a lump sum on day one."""
+    returns = navs.pct_change().dropna()
+    years = (navs.index[-1] - navs.index[0]).days / DAYS_IN_YEAR
+    cagr = (navs.iloc[-1] / navs.iloc[0]) ** (1 / years) - 1
+    vol = returns.std() * np.sqrt(TRADING_DAYS)
+    mdd = (navs / navs.cummax() - 1).min()
+    rf_daily = risk_free_rate / TRADING_DAYS
+    downside = np.sqrt((np.minimum(returns - rf_daily, 0) ** 2).mean()) * np.sqrt(TRADING_DAYS)
+    out = pd.DataFrame(
+        {
+            "role": [role_of(f)[0] for f in navs.columns],
+            "cagr": cagr,
+            "volatility": vol,
+            "max_drawdown": mdd,
+            "sharpe": (cagr - risk_free_rate) / vol,
+            "sortino": (cagr - risk_free_rate) / downside,
+        }
+    )
+    out.index = navs.columns
+    return out
+
+
+def correlation_matrix(navs: pd.DataFrame) -> pd.DataFrame:
+    return navs.pct_change().dropna().corr()
+
+
+def risk_contribution(navs: pd.DataFrame, weights: pd.Series) -> pd.DataFrame:
+    """Each fund's weight and its share of portfolio variance (they sum to 100 each)."""
+    cols = list(weights.index)
+    w = (weights / weights.sum()).to_numpy()
+    cov = navs[cols].pct_change().dropna().cov().to_numpy() * TRADING_DAYS
+    port_var = float(w @ cov @ w)
+    share = w * (cov @ w) / port_var if port_var > 0 else np.zeros_like(w)
+    return pd.DataFrame({"weight": w * 100, "risk_share": share * 100}, index=cols)
+
+
+def diversification_ratio(navs: pd.DataFrame, weights: pd.Series) -> float:
+    """Weighted average stand-alone volatility divided by portfolio volatility (>1 = diversification works)."""
+    cols = list(weights.index)
+    w = (weights / weights.sum()).to_numpy()
+    cov = navs[cols].pct_change().dropna().cov().to_numpy() * TRADING_DAYS
+    return float((w @ np.sqrt(np.diag(cov))) / np.sqrt(w @ cov @ w))
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    funds: list[str]
+    sim: SipResult
+    risk: RiskMetrics
+
+    @property
+    def gain_pct(self) -> float:
+        return float(self.sim.value["Total"].iloc[-1] / self.sim.invested["Total"].iloc[-1] - 1) * 100
+
+
+def build_scenarios(
+    navs: pd.DataFrame, amount_per_fund: float, risk_free_rate: float,
+    benchmark: pd.Series | None = None, benchmark_name: str = "Benchmark index fund",
+) -> list[Scenario]:
+    """The chosen mix against simpler alternatives, all on the same SIP rules.
+
+    Alternatives are built from the same funds, so any difference comes from the selection.
+    A benchmark, when supplied, receives the mix's total monthly cash in one fund.
+    """
+    cats = {f: role_of(f)[1] for f in navs.columns}
+
+    def pick(*wanted: str) -> list[str]:
+        return [f for f in navs.columns if cats[f] in wanted]
+
+    plans = [("Selected mix", list(navs.columns))]
+    for name, wanted in [
+        ("Equity only", ("equity",)),
+        ("Equity + gold", ("equity", "gold")),
+        ("Without small cap", None),
+    ]:
+        funds = pick(*wanted) if wanted else [f for f in navs.columns if "small" not in f.lower()]
+        if funds and set(funds) != set(navs.columns):
+            plans.append((name, funds))
+
+    out = []
+    for name, funds in plans:
+        sim = simulate_sip(navs[funds], amount_per_fund)
+        out.append(Scenario(name, funds, sim, risk_metrics(sim, risk_free_rate)))
+
+    if benchmark is not None:
+        b = benchmark.reindex(navs.index).ffill().dropna()
+        if len(b) > 50:
+            sim = simulate_sip(b.to_frame(benchmark_name), amount_per_fund * navs.shape[1])
+            out.append(Scenario(benchmark_name, [benchmark_name], sim, risk_metrics(sim, risk_free_rate)))
+    return out
+
+
+def weight_drift(sim: SipResult) -> pd.DataFrame:
+    """Each fund's share of portfolio value over time, in percent."""
+    funds = [c for c in sim.value.columns if c != "Total"]
+    return sim.value[funds].div(sim.value["Total"], axis=0) * 100

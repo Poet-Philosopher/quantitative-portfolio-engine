@@ -15,7 +15,13 @@ FUND_NAMES = [
 ]
 EXCLUDE_KEYWORDS = ["idcw", "dividend"]
 REGULAR_PLAN_KEYWORDS = ["regular"]
-CSV_PATH = "mutual_fund_nav_history.csv"
+_HERE = os.path.dirname(os.path.abspath(__file__))  # so it works from any working directory
+CSV_PATH = os.path.join(_HERE, "mutual_fund_nav_history.csv")
+
+# A broad index fund used only as a yardstick in the dashboard, never as a holding.
+# Matched by name like the funds above, so check the printed match the first time you run it.
+BENCHMARK_NAMES = ["UTI Nifty 50 Index Fund"]
+BENCHMARK_CSV_PATH = os.path.join(_HERE, "benchmark_nav_history.csv")
 
 def _normalize_search_results(raw) -> dict:
     if not raw: return {}
@@ -58,7 +64,14 @@ def setup_scheme_codes(mf: Mftool, fund_names: list[str]) -> dict:
 def fetch_historical_nav(mf: Mftool, scheme_code: str, start_date: datetime, end_date: datetime) -> pd.Series:
     start_str = start_date.strftime("%d-%m-%Y")
     end_str = end_date.strftime("%d-%m-%Y")
-    raw_data = mf.get_scheme_historical_nav_for_dates(scheme_code, start_str, end_str)
+    raw_data = None
+    for attempt in range(3):  # the AMFI endpoint drops requests now and then
+        try:
+            raw_data = mf.get_scheme_historical_nav_for_dates(scheme_code, start_str, end_str)
+            break
+        except Exception as exc:
+            print(f"    -> attempt {attempt + 1} failed: {exc}", file=sys.stderr)
+            time.sleep(2 * (attempt + 1))
     
     # 1. Safely handle whatever unpredictable format the API returns
     if isinstance(raw_data, dict): 
@@ -85,7 +98,7 @@ def fetch_historical_nav(mf: Mftool, scheme_code: str, start_date: datetime, end
     
     return df.dropna(subset=["date", "nav"]).sort_values("date").set_index("date")["nav"]
 
-def build_nav_dataframe(fund_names=FUND_NAMES):
+def build_nav_dataframe(fund_names=FUND_NAMES, csv_path=CSV_PATH):
     mf = Mftool()
     resolved = setup_scheme_codes(mf, fund_names)
     
@@ -93,8 +106,8 @@ def build_nav_dataframe(fund_names=FUND_NAMES):
     existing_df = pd.DataFrame()
     start_date = end_date - timedelta(days=365 * 3)
 
-    if os.path.exists(CSV_PATH):
-        existing_df = pd.read_csv(CSV_PATH, parse_dates=["date"], index_col="date")
+    if os.path.exists(csv_path):
+        existing_df = pd.read_csv(csv_path, parse_dates=["date"], index_col="date")
         if not existing_df.empty:
             start_date = existing_df.index.max() + timedelta(days=1)
             print(f"Found cached data up to {existing_df.index.max().date()}. Fetching delta...")
@@ -127,10 +140,14 @@ def build_nav_dataframe(fund_names=FUND_NAMES):
         # FIXED: Explicitly name the index 'date' so it is never lost in the CSV
         merged.index.name = "date"
         merged = merged.sort_index().ffill().dropna(how="all")
-        merged.to_csv(CSV_PATH, index_label="date")
-        print(f"Saved optimized NAV history to {CSV_PATH}")
+        merged.to_csv(csv_path, index_label="date")
+        print(f"Saved NAV history to {csv_path}")
         
     return merged
 
 if __name__ == "__main__":
     build_nav_dataframe()
+    try:
+        build_nav_dataframe(BENCHMARK_NAMES, BENCHMARK_CSV_PATH)
+    except Exception as exc:  # the benchmark is optional; never fail the main update
+        print(f"Benchmark update skipped: {exc}", file=sys.stderr)
